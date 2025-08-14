@@ -1,19 +1,18 @@
 package com.example.imagegallerysaver
 
-import androidx.annotation.NonNull
-import android.annotation.TargetApi
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Environment
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
+import android.text.TextUtils
+import android.webkit.MimeTypeMap
+import androidx.annotation.NonNull
 import io.flutter.embedding.engine.plugins.FlutterPlugin
-import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
@@ -21,141 +20,104 @@ import io.flutter.plugin.common.MethodChannel.Result
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
-import android.text.TextUtils
-import android.webkit.MimeTypeMap
 import java.io.OutputStream
 
+/**
+ * Main plugin class that handles method calls from Flutter and interacts with the Android system.
+ * Implements FlutterPlugin for compatibility with modern Flutter Android embedding (v2).
+ */
 class ImageGallerySaverPlugin : FlutterPlugin, MethodCallHandler {
     private lateinit var methodChannel: MethodChannel
     private var applicationContext: Context? = null
 
+    /**
+     * This is the main entry point for the v2 embedding.
+     * It's called when the plugin is attached to the Flutter engine.
+     */
     override fun onAttachedToEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
         this.applicationContext = binding.applicationContext
         methodChannel = MethodChannel(binding.binaryMessenger, "image_gallery_saver")
         methodChannel.setMethodCallHandler(this)
     }
 
-    override fun onMethodCall(@NonNull call: MethodCall,@NonNull result: Result): Unit {
+    /**
+     * This is called when the plugin is detached from the Flutter engine.
+     * It's important to clean up resources here to avoid memory leaks.
+     */
+    override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
+        applicationContext = null
+        methodChannel.setMethodCallHandler(null)
+    }
+
+    /**
+     * Handles incoming method calls from the Flutter side.
+     */
+    override fun onMethodCall(@NonNull call: MethodCall, @NonNull result: Result) {
         when (call.method) {
             "saveImageToGallery" -> {
                 val image = call.argument<ByteArray?>("imageBytes")
                 val quality = call.argument<Int?>("quality")
                 val name = call.argument<String?>("name")
-
-                result.success(
-                    saveImageToGallery(
-                        BitmapFactory.decodeByteArray(
-                            image ?: ByteArray(0),
-                            0,
-                            image?.size ?: 0
-                        ), quality, name
-                    )
-                )
+                val bitmap = BitmapFactory.decodeByteArray(image ?: ByteArray(0), 0, image?.size ?: 0)
+                result.success(saveImageToGallery(bitmap, quality, name))
             }
-
             "saveFileToGallery" -> {
                 val path = call.argument<String?>("file")
                 val name = call.argument<String?>("name")
                 result.success(saveFileToGallery(path, name))
             }
-
             else -> result.notImplemented()
         }
     }
 
-    override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
-        applicationContext = null
-        methodChannel.setMethodCallHandler(null);
-    }
-
+    /**
+     * Generates a content URI for a new media file.
+     * Handles both modern (Android 10+) and legacy Android versions.
+     */
     private fun generateUri(extension: String = "", name: String? = null): Uri? {
-        var fileName = name ?: System.currentTimeMillis().toString()
+        val fileName = name ?: System.currentTimeMillis().toString()
         val mimeType = getMIMEType(extension)
-        val isVideo = mimeType?.startsWith("video")==true
+        val isVideo = mimeType?.startsWith("video") == true
 
+        // For Android 10 (API 29) and above, use the MediaStore API for Scoped Storage.
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // >= android 10
             val uri = when {
                 isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                 else -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             }
-
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(
-                    MediaStore.MediaColumns.RELATIVE_PATH, when {
-                        isVideo -> Environment.DIRECTORY_MOVIES
-                        else -> Environment.DIRECTORY_PICTURES
-                    }
-                )
-                if (!TextUtils.isEmpty(mimeType)) {
-                    put(when {isVideo -> MediaStore.Video.Media.MIME_TYPE
-                        else -> MediaStore.Images.Media.MIME_TYPE
-                    }, mimeType)
-                }
-            }
-
-            applicationContext?.contentResolver?.insert(uri, values)
-
-        } else {
-            // < android 10
-            val storePath =
-                Environment.getExternalStoragePublicDirectory(when {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, when {
                     isVideo -> Environment.DIRECTORY_MOVIES
                     else -> Environment.DIRECTORY_PICTURES
-                }).absolutePath
-            val appDir = File(storePath).apply {
-                if (!exists()) {
-                    mkdir()
+                })
+                if (!TextUtils.isEmpty(mimeType)) {
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 }
             }
-
-            val file =
-                File(appDir, if (extension.isNotEmpty()) "$fileName.$extension" else fileName)
+            applicationContext?.contentResolver?.insert(uri, values)
+        } else {
+            // For older versions, use the legacy external storage directory.
+            // Note: This requires WRITE_EXTERNAL_STORAGE permission.
+            val storePath = Environment.getExternalStoragePublicDirectory(when {
+                isVideo -> Environment.DIRECTORY_MOVIES
+                else -> Environment.DIRECTORY_PICTURES
+            }).absolutePath
+            val appDir = File(storePath).apply {
+                if (!exists()) {
+                    mkdirs()
+                }
+            }
+            val file = File(appDir, if (extension.isNotEmpty()) "$fileName.$extension" else fileName)
             Uri.fromFile(file)
         }
     }
 
-    /**
-     * get file Mime Type
-     *
-     * @param extension extension
-     * @return file Mime Type
-     */
-    private fun getMIMEType(extension: String): String? {
-        return if (!TextUtils.isEmpty(extension)) {
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.lowercase())
-        } else {
-            null
-        }
-    }
-
-    /**
-     * Send storage success notification
-     *
-     * @param context context
-     * @param fileUri file path
-     */
-    private fun sendBroadcast(context: Context, fileUri: Uri?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            val mediaScanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE)
-            mediaScanIntent.data = fileUri
-            context.sendBroadcast(mediaScanIntent)
-        }
-    }
-
-    private fun saveImageToGallery(
-        bmp: Bitmap?,
-        quality: Int?,
-        name: String?
-    ): HashMap<String, Any?> {
-        // check parameters
+    private fun saveImageToGallery(bmp: Bitmap?, quality: Int?, name: String?): HashMap<String, Any?> {
         if (bmp == null || quality == null) {
             return SaveResultModel(false, null, "parameters error").toHashMap()
         }
-        // check applicationContext
-        val context = applicationContext
-            ?: return SaveResultModel(false, null, "applicationContext null").toHashMap()
+        val context = applicationContext ?: return SaveResultModel(false, null, "applicationContext null").toHashMap()
         var fileUri: Uri? = null
         var fos: OutputStream? = null
         var success = false
@@ -164,14 +126,13 @@ class ImageGallerySaverPlugin : FlutterPlugin, MethodCallHandler {
             if (fileUri != null) {
                 fos = context.contentResolver.openOutputStream(fileUri)
                 if (fos != null) {
-                    println("ImageGallerySaverPlugin $quality")
                     bmp.compress(Bitmap.CompressFormat.JPEG, quality, fos)
                     fos.flush()
                     success = true
                 }
             }
         } catch (e: IOException) {
-            SaveResultModel(false, null, e.toString()).toHashMap()
+            return SaveResultModel(false, null, e.toString()).toHashMap()
         } finally {
             fos?.close()
             bmp.recycle()
@@ -185,41 +146,33 @@ class ImageGallerySaverPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     private fun saveFileToGallery(filePath: String?, name: String?): HashMap<String, Any?> {
-        // check parameters
         if (filePath == null) {
             return SaveResultModel(false, null, "parameters error").toHashMap()
         }
-        val context = applicationContext ?: return SaveResultModel(
-            false,
-            null,
-            "applicationContext null"
-        ).toHashMap()
+        val context = applicationContext ?: return SaveResultModel(false, null, "applicationContext null").toHashMap()
         var fileUri: Uri? = null
         var outputStream: OutputStream? = null
         var fileInputStream: FileInputStream? = null
         var success = false
-
         try {
             val originalFile = File(filePath)
-            if(!originalFile.exists()) return SaveResultModel(false, null, "$filePath does not exist").toHashMap()
+            if (!originalFile.exists()) return SaveResultModel(false, null, "$filePath does not exist").toHashMap()
             fileUri = generateUri(originalFile.extension, name)
             if (fileUri != null) {
                 outputStream = context.contentResolver?.openOutputStream(fileUri)
                 if (outputStream != null) {
                     fileInputStream = FileInputStream(originalFile)
-
                     val buffer = ByteArray(10240)
-                    var count = 0
+                    var count: Int
                     while (fileInputStream.read(buffer).also { count = it } > 0) {
                         outputStream.write(buffer, 0, count)
                     }
-
                     outputStream.flush()
                     success = true
                 }
             }
         } catch (e: IOException) {
-            SaveResultModel(false, null, e.toString()).toHashMap()
+            return SaveResultModel(false, null, e.toString()).toHashMap()
         } finally {
             outputStream?.close()
             fileInputStream?.close()
@@ -231,16 +184,41 @@ class ImageGallerySaverPlugin : FlutterPlugin, MethodCallHandler {
             SaveResultModel(false, null, "saveFileToGallery fail").toHashMap()
         }
     }
+
+    private fun getMIMEType(extension: String): String? {
+        return if (!TextUtils.isEmpty(extension)) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.lowercase())
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Notifies the media scanner to make the file visible in the gallery immediately.
+     * This is only needed for Android versions below Q (10).
+     */
+    private fun sendBroadcast(context: Context, fileUri: Uri?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && fileUri != null) {
+            val mediaScanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE)
+            mediaScanIntent.data = fileUri
+            context.sendBroadcast(mediaScanIntent)
+        }
+    }
 }
 
-class SaveResultModel(var isSuccess: Boolean,
-                      var filePath: String? = null,
-                      var errorMessage: String? = null) {
+/**
+ * A simple data class to structure the result sent back to Flutter.
+ */
+class SaveResultModel(
+    var isSuccess: Boolean,
+    var filePath: String? = null,
+    var errorMessage: String? = null
+) {
     fun toHashMap(): HashMap<String, Any?> {
-        val hashMap = HashMap<String, Any?>()
-        hashMap["isSuccess"] = isSuccess
-        hashMap["filePath"] = filePath
-        hashMap["errorMessage"] = errorMessage
-        return hashMap
+        return hashMapOf(
+            "isSuccess" to isSuccess,
+            "filePath" to filePath,
+            "errorMessage" to errorMessage
+        )
     }
 }
